@@ -1,0 +1,281 @@
+(define-constant ERR-NOT-AUTHORIZED u100)
+(define-constant ERR-NOT-ELIGIBLE u101)
+(define-constant ERR-INSUFFICIENT-FUNDS u102)
+(define-constant ERR-INVALID-BENEFICIARY-ID u103)
+(define-constant ERR-INVALID-AMOUNT u104)
+(define-constant ERR-DISTRIBUTION-ALREADY-CLAIMED u105)
+(define-constant ERR-INVALID-TIMESTAMP u106)
+(define-constant ERR-AUTHORITY-NOT-VERIFIED u107)
+(define-constant ERR-INVALID-MIN-AMOUNT u108)
+(define-constant ERR-INVALID-MAX-AMOUNT u109)
+(define-constant ERR-DISTRIBUTION-NOT-PENDING u110)
+(define-constant ERR-INVALID-STATUS u111)
+(define-constant ERR-INVALID-CURRENCY u112)
+(define-constant ERR-INVALID-GRACE-PERIOD u113)
+(define-constant ERR-INVALID-INTEREST-RATE u114)
+(define-constant ERR-BATCH-TOO_LARGE u115)
+(define-constant ERR-INVALID-BATCH-ID u116)
+(define-constant ERR-BATCH-ALREADY-PROCESSED u117)
+(define-constant ERR-INVALID-LOCATION u118)
+(define-constant ERR-PAUSED u119)
+(define-constant ERR-NOT-PAUSED u120)
+
+(define-data-var admin principal tx-sender)
+(define-data-var min-distribution-amount uint u100)
+(define-data-var max-distribution-amount uint u1000000)
+(define-data-var distribution-fee uint u50)
+(define-data-var authority-contract (optional principal) none)
+(define-data-var system-paused bool false)
+(define-data-var grace-period uint u7)
+(define-data-var interest-rate uint u5)
+(define-data-var currency (string-ascii 10) "STX")
+(define-data-var location (string-ascii 100) "Global")
+(define-data-var next-batch-id uint u0)
+
+(define-map pending-distributions
+  { beneficiary-id: (string-ascii 64) }
+  { amount: uint, timestamp: uint, claimed: bool }
+)
+
+(define-map distribution-history
+  { beneficiary-id: (string-ascii 64), distribution-id: uint }
+  { amount: uint, timestamp: uint }
+)
+
+(define-map batch-distributions
+  uint
+  { ids: (list 50 (string-ascii 64)), amounts: (list 50 uint), processed: bool, timestamp: uint }
+)
+
+(define-read-only (get-pending-distribution (id (string-ascii 64)))
+  (map-get? pending-distributions { beneficiary-id: id })
+)
+
+(define-read-only (get-distribution-history (id (string-ascii 64)) (dist-id uint))
+  (map-get? distribution-history { beneficiary-id: id, distribution-id: dist-id })
+)
+
+(define-read-only (get-batch-distribution (batch-id uint))
+  (map-get? batch-distributions batch-id)
+)
+
+(define-read-only (get-min-distribution-amount)
+  (ok (var-get min-distribution-amount))
+)
+
+(define-read-only (get-max-distribution-amount)
+  (ok (var-get max-distribution-amount))
+)
+
+(define-read-only (get-system-status)
+  (ok { paused: (var-get system-paused), admin: (var-get admin) })
+)
+
+(define-private (validate-beneficiary-id (id (string-ascii 64)))
+  (if (and (> (len id) u0) (<= (len id) u64))
+      (ok true)
+      (err ERR-INVALID-BENEFICIARY-ID))
+)
+
+(define-private (validate-amount (amount uint))
+  (let ((min-amt (var-get min-distribution-amount)) (max-amt (var-get max-distribution-amount)))
+    (if (and (>= amount min-amt) (<= amount max-amt))
+        (ok true)
+        (err ERR-INVALID-AMOUNT)))
+)
+
+(define-private (validate-timestamp (ts uint))
+  (if (>= ts block-height)
+      (ok true)
+      (err ERR-INVALID-TIMESTAMP))
+)
+
+(define-private (validate-currency (cur (string-ascii 10)))
+  (if (or (is-eq cur "STX") (is-eq cur "USD"))
+      (ok true)
+      (err ERR-INVALID-CURRENCY))
+)
+
+(define-private (validate-grace-period (period uint))
+  (if (<= period u30)
+      (ok true)
+      (err ERR-INVALID-GRACE-PERIOD))
+)
+
+(define-private (validate-interest-rate (rate uint))
+  (if (<= rate u20)
+      (ok true)
+      (err ERR-INVALID-INTEREST-RATE))
+)
+
+(define-private (validate-location (loc (string-ascii 100)))
+  (if (and (> (len loc) u0) (<= (len loc) u100))
+      (ok true)
+      (err ERR-INVALID-LOCATION))
+)
+
+(define-private (validate-batch-size (size uint))
+  (if (<= size u50)
+      (ok true)
+      (err ERR-BATCH-TOO_LARGE))
+)
+
+(define-private (is-admin (caller principal))
+  (is-eq caller (var-get admin))
+)
+
+(define-private (is-authorized (caller principal))
+  (or (is-admin caller) (is-eq caller tx-sender))
+)
+
+(define-public (set-authority-contract (contract-principal principal))
+  (begin
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (asserts! (is-none (var-get authority-contract)) (err ERR-AUTHORITY-NOT-VERIFIED))
+    (var-set authority-contract (some contract-principal))
+    (ok true)
+  )
+)
+
+(define-public (set-min-distribution-amount (new-min uint))
+  (begin
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (asserts! (> new-min u0) (err ERR-INVALID-MIN-AMOUNT))
+    (var-set min-distribution-amount new-min)
+    (ok true)
+  )
+)
+
+(define-public (set-max-distribution-amount (new-max uint))
+  (begin
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (asserts! (> new-max (var-get min-distribution-amount)) (err ERR-INVALID-MAX-AMOUNT))
+    (var-set max-distribution-amount new-max)
+    (ok true)
+  )
+)
+
+(define-public (pause-system)
+  (begin
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (asserts! (not (var-get system-paused)) (err ERR-PAUSED))
+    (var-set system-paused true)
+    (ok true)
+  )
+)
+
+(define-public (resume-system)
+  (begin
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (asserts! (var-get system-paused) (err ERR-NOT-PAUSED))
+    (var-set system-paused false)
+    (ok true)
+  )
+)
+
+(define-public (set-grace-period (new-period uint))
+  (begin
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (try! (validate-grace-period new-period))
+    (var-set grace-period new-period)
+    (ok true)
+  )
+)
+
+(define-public (set-interest-rate (new-rate uint))
+  (begin
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (try! (validate-interest-rate new-rate))
+    (var-set interest-rate new-rate)
+    (ok true)
+  )
+)
+
+(define-public (set-currency (new-cur (string-ascii 10)))
+  (begin
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (try! (validate-currency new-cur))
+    (var-set currency new-cur)
+    (ok true)
+  )
+)
+
+(define-public (set-location (new-loc (string-ascii 100)))
+  (begin
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (try! (validate-location new-loc))
+    (var-set location new-loc)
+    (ok true)
+  )
+)
+
+(define-public (distribute-funds (beneficiary-id (string-ascii 64)) (amount uint))
+  (begin
+    (asserts! (not (var-get system-paused)) (err ERR-PAUSED))
+    (asserts! (is-authorized tx-sender) (err ERR-NOT-AUTHORIZED))
+    (try! (validate-beneficiary-id beneficiary-id))
+    (try! (validate-amount amount))
+    (let ((is-eligible (unwrap! (contract-call? .EligibilityChecker check-eligibility beneficiary-id) (err ERR-NOT_ELIGIBLE)))
+          (pool-balance (unwrap! (contract-call? .FundingPool get-balance) (err ERR_INSUFFICIENT_FUNDS))))
+      (asserts! is-eligible (err ERR-NOT_ELIGIBLE))
+      (asserts! (>= pool-balance amount) (err ERR_INSUFFICIENT_FUNDS))
+      (try! (contract-call? .FundingPool withdraw amount tx-sender))
+      (try! (as-contract (stx-transfer? amount tx-sender (as-contract tx-sender))))
+      (map-set pending-distributions { beneficiary-id: beneficiary-id } { amount: amount, timestamp: block-height, claimed: false })
+      (try! (contract-call? .AuditLog log-action "distribution-initiated" beneficiary-id))
+      (print { event: "funds-distributed", id: beneficiary-id, amount: amount })
+      (ok true)
+    )
+  )
+)
+
+(define-public (claim-distribution (beneficiary-id (string-ascii 64)))
+  (let ((pending (unwrap! (get-pending-distribution beneficiary-id) (err ERR_DISTRIBUTION_NOT_PENDING)))
+        (history-count (default-to u0 (map-get? distribution-history { beneficiary-id: beneficiary-id, distribution-id: u0 }))))
+    (asserts! (not (var-get system-paused)) (err ERR-PAUSED))
+    (asserts! (is-eq tx-sender (as-contract tx-sender)) (err ERR-NOT-AUTHORIZED))
+    (asserts! (not (get claimed pending)) (err ERR_DISTRIBUTION_ALREADY_CLAIMED))
+    (try! (stx-transfer? (get amount pending) tx-sender tx-sender))
+    (map-set pending-distributions { beneficiary-id: beneficiary-id } (merge pending { claimed: true }))
+    (map-set distribution-history { beneficiary-id: beneficiary-id, distribution-id: history-count } { amount: (get amount pending), timestamp: block-height })
+    (try! (contract-call? .PaymentHistory record-payment beneficiary-id (get amount pending) block-height))
+    (try! (contract-call? .AuditLog log-action "distribution-claimed" beneficiary-id))
+    (print { event: "distribution-claimed", id: beneficiary-id })
+    (ok true)
+  )
+)
+
+(define-public (batch-distribute (ids (list 50 (string-ascii 64))) (amounts (list 50 uint)))
+  (let ((batch-id (var-get next-batch-id)) (size (len ids)))
+    (asserts! (not (var-get system-paused)) (err ERR-PAUSED))
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (try! (validate-batch-size size))
+    (asserts! (is-eq size (len amounts)) (err ERR_INVALID_BATCH_ID))
+    (map-set batch-distributions batch-id { ids: ids, amounts: amounts, processed: false, timestamp: block-height })
+    (var-set next-batch-id (+ batch-id u1))
+    (fold process-batch-item (zip ids amounts) (ok batch-id))
+  )
+)
+
+(define-private (process-batch-item (id (string-ascii 64)) (amount uint) (acc (response uint uint)))
+  (match acc
+    success (begin
+      (try! (distribute-funds id amount))
+      (ok success)
+    )
+    error (err error)
+  )
+)
+
+(define-public (process-batch (batch-id uint))
+  (let ((batch (unwrap! (get-batch-distribution batch-id) (err ERR_INVALID_BATCH_ID))))
+    (asserts! (not (var-get system-paused)) (err ERR-PAUSED))
+    (asserts! (is-admin tx-sender) (err ERR-NOT-AUTHORIZED))
+    (asserts! (not (get processed batch)) (err ERR_BATCH_ALREADY_PROCESSED))
+    (map-set batch-distributions batch-id (merge batch { processed: true }))
+    (fold process-batch-item (zip (get ids batch) (get amounts batch)) (ok batch-id))
+    (try! (contract-call? .AuditLog log-action "batch-processed" (to-string batch-id)))
+    (print { event: "batch-processed", id: batch-id })
+    (ok true)
+  )
+)
